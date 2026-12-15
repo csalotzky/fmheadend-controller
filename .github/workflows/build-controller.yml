@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+-rc[0-9]+'
 
 permissions:
@@ -83,7 +84,7 @@ jobs:
         with:
           pattern: controller-*
           merge-multiple: true
-      - name: Create draft prerelease
+      - name: Create draft release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -91,9 +92,13 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc[0-9]+$ ]]
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-rc[0-9]+)?$ ]]
+          prerelease=false
+          if [[ "$TAG" == *-rc* ]]; then
+            prerelease=true
+          fi
           test -s fmheadend-controller-uart.zip
           test -s fmheadend-controller-i2c.zip
           sha256sum fmheadend-controller-{uart,i2c}.zip > SHA256SUMS
           gh release create "$TAG" fmheadend-controller-{uart,i2c}.zip SHA256SUMS \
-            --verify-tag --title "$TAG" --generate-notes --draft --prerelease
+            --verify-tag --title "$TAG" --generate-notes --draft --prerelease="$prerelease"
