@@ -2,7 +2,7 @@ set(image_dir "${CMAKE_CURRENT_BINARY_DIR}")
 file(MAKE_DIRECTORY "${image_dir}")
 file(GLOB build_sources CONFIGURE_DEPENDS "${firmware_dir}/*.c" "${firmware_dir}/*.h" "${firmware_dir}/*.pio")
 list(APPEND build_sources "${firmware_dir}/CMakeLists.txt" "${CMAKE_CURRENT_LIST_FILE}")
-set(build_fingerprint "${sdkVersion}/${toolchainVersion}/${FMHEADEND_IMAGE_MAJOR}.${FMHEADEND_IMAGE_MINOR}/${FMHEADEND_FACTORY_IMAGE}/${HOST_ADDRESS_VALUE}/${TX_COUNT}/${FRAMES_PER_PACKET}/${DEBUG_UART_ENABLED}")
+set(build_fingerprint "${sdkVersion}/${toolchainVersion}/${FMHEADEND_IMAGE_MAJOR}.${FMHEADEND_IMAGE_MINOR}/${FMHEADEND_FACTORY_IMAGE}/${HOST_ADDRESS_VALUE}/${TX_COUNT}/${FRAMES_PER_PACKET}/${DEBUG_UART_ENABLED}/${HOST_TRANSPORT}")
 foreach(src IN LISTS build_sources)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${src}")
     file(SHA256 "${src}" source_hash)
@@ -22,7 +22,7 @@ add_executable(${target}
         ${firmware_dir}/host_protocol.c
         ${firmware_dir}/rds_fifo.c
         ${firmware_dir}/rds_tx.c
-        ${firmware_dir}/host_i2c.c
+        ${firmware_dir}/host_${host_driver}.c
         ${firmware_dir}/audio_samples.c
         ${firmware_dir}/audio_engine.c
         ${firmware_dir}/spi_stream.c
@@ -35,6 +35,7 @@ pico_generate_pio_header(${target} ${firmware_dir}/i2s_audio.pio)
 pico_generate_pio_header(${target} ${firmware_dir}/spi_audio.pio)
 target_compile_definitions(${target} PRIVATE
         TX_COUNT=${TX_COUNT} FRAMES_PER_PACKET=${FRAMES_PER_PACKET}
+        HOST_USE_UART=$<STREQUAL:${HOST_TRANSPORT},UART>
         DEBUG_UART_ENABLED=$<BOOL:${DEBUG_UART_ENABLED}>
         FMHEADEND_HOST_I2C_ADDRESS=${HOST_ADDRESS_VALUE}
         FMHEADEND_FLASH_UPDATE=1 PICO_FLASH_ASSERT_ON_UNSAFE=0 PICO_STACK_SIZE=0x1000 PICO_CORE1_STACK_SIZE=0x800

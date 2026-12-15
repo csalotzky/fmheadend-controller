@@ -1,4 +1,4 @@
-param([string]$BuildDirectory = "", [switch]$Provision)
+param([string]$BuildDirectory = "", [switch]$Provision, [ValidateSet("UART","I2C")][string]$Transport)
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if (!$BuildDirectory) { $BuildDirectory = Join-Path $project 'build' }
@@ -15,6 +15,7 @@ if (Test-Path $cache) {
         $configureOptions += '--fresh'
     }
 }
+if ($Transport) { $configureOptions += "-DHOST_TRANSPORT=$($Transport.ToUpperInvariant())" }
 & $cmake @configureOptions -S $project -B $BuildDirectory -G Ninja "-DCMAKE_MAKE_PROGRAM=$sdkRoot/ninja/v1.13.2/ninja.exe" "-Dpicotool_DIR=$sdkRoot/picotool/2.3.1/picotool" -DCMAKE_BUILD_TYPE=Release
 if ($LASTEXITCODE) { throw 'RP2354 configure failed' }
 & $cmake --build $BuildDirectory --parallel

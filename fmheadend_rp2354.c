@@ -5,7 +5,17 @@
 #include "hardware/uart.h"
 #include "board.h"
 #include "qn_boot.h"
+#if HOST_USE_UART
+#include "host_uart.h"
+#define host_link_init host_uart_init
+#define host_link_poll host_uart_poll
+#define host_link_led host_uart_led
+#else
 #include "host_i2c.h"
+#define host_link_init host_i2c_init
+#define host_link_poll host_i2c_poll
+#define host_link_led host_i2c_led
+#endif
 #include "audio_engine.h"
 #include "spi_audio.h"
 #include "flash_update.h"
@@ -103,13 +113,13 @@ int main(void)
     uart_printf("AUDIO: %s; 48000 Hz stereo S16; BCLK=1536000 Hz; DATA=GPIO4..11\r\n",
                 audio_engine_state_name(audio_state));
     flash_update_platform_init(audio_engine_state()==AUDIO_RUNNING);
-    host_i2c_init(ready_mask);
+    host_link_init(ready_mask);
 
     /* Runtime LED includes active RF and current hardware faults. */
     bool led_on = false;
     uint64_t next_led_us = time_us_64() + 250000;
     while (true) {
-        host_i2c_poll();
+        host_link_poll();
         if (audio_engine_state()!=audio_state) {
             audio_state=audio_engine_state();
             uart_printf("AUDIO: %s; reset required\r\n",audio_engine_state_name(audio_state));
@@ -117,7 +127,7 @@ int main(void)
         }
         const uint64_t now = time_us_64();
         if (now >= next_led_us) {
-            led_on = host_i2c_led(now);
+            led_on = host_link_led(now);
             gpio_put(DIAGNOSTIC_LED_PIN, led_on);
             next_led_us = now + 250000;
         }

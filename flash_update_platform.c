@@ -16,9 +16,15 @@ static uint32_t scratch[1024];
 static bool initialized, quiet;
 /* Ordinary application data in the native SDK .bin, also checked by the packager. */
 static const volatile struct {
-    char magic[16]; uint8_t id[16]; char version[16]; uint16_t major,minor;
+    char magic[16]; uint8_t id[16]; char version[16]; uint16_t major,minor; char transport[8];
 } identity={"FMHEADEND-OTA-V1",{FMHEADEND_BUILD_BYTES},HOST_FIRMWARE_VERSION,
-            PICO_CRT0_VERSION_MAJOR,PICO_CRT0_VERSION_MINOR};
+            PICO_CRT0_VERSION_MAJOR,PICO_CRT0_VERSION_MINOR,
+#if HOST_USE_UART
+            "FM:UART"
+#else
+            "FM:I2C"
+#endif
+};
 static bool environment(fu_environment_t *e) {
     memset(e,0,sizeof(*e)); e->boot=255; e->tbyb=255;
     e->ready=initialized; for(unsigned j=0;j<16;++j) { e->build[j]=identity.id[j]; e->version[j]=identity.version[j]; }

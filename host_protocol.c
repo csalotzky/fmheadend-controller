@@ -87,6 +87,9 @@ static uint8_t validate(const host_protocol_t *host)
 #ifdef FMHEADEND_FLASH_UPDATE
     if(command==FU_COMMAND) {
         if(target!=0xff) return HOST_INVALID_TARGET;
+#if HOST_USE_UART
+        if(length!=1 || p[0]!=FU_STATUS) return HOST_INVALID_COMMAND;
+#endif
         return length ? HOST_OK : HOST_INVALID_ARGUMENT;
     }
 #endif

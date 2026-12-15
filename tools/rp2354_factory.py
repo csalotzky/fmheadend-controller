@@ -247,12 +247,16 @@ def send_tone(tx):
         peer.settimeout(0.5)
         peer.connect(str(RUNTIME / f'pcm{tx}.sock'))
 
+        # Keep 40 ms in reserve for Linux scheduling jitter. Do not lose
+        # playback time on late wakeups or suppress an underrun on the mux.
+        peer.sendall(block * 4)
+
         def produce():
             deadline = time.monotonic()
             try:
                 while not stop.is_set():
                     peer.sendall(block)
-                    deadline = max(deadline + 0.01, time.monotonic())
+                    deadline += 0.01
                     stop.wait(max(0, deadline - time.monotonic()))
             except OSError as exc:
                 errors.append(exc)
@@ -271,8 +275,10 @@ def send_tone(tx):
 def cid_test(client, diagnostics, enabled, report):
     before = diagnostics.counters()
     totals = dict.fromkeys(enabled, 0)
-    report.record('cid-progress', 'INFO', rounds=0, total_rounds=CID_READS,
-                  channels=len(enabled), estimated_seconds=round(0.102 * CID_READS * len(enabled)))
+    progress = dict(rounds=0, total_rounds=CID_READS, channels=len(enabled))
+    if not hasattr(client, 'uart_errors'):
+        progress['estimated_seconds'] = round(0.102 * CID_READS * len(enabled))
+    report.record('cid-progress', 'INFO', **progress)
     for round_number in range(1, CID_READS + 1):
         for tx in enabled:
             try:
@@ -303,9 +309,10 @@ def verify_rf_state(status, expected_on=None):
 
 
 def verify_controller(status):
-    if status['state'] != 'OK' or status['last_error_code'] is not None or status['i2c_errors']:
+    errors = status.get('uart_errors', status.get('i2c_errors', 0))
+    if status['state'] != 'OK' or status['last_error_code'] is not None or errors:
         raise RuntimeError(f'Controller fault: state={status["state"]}, '
-                           f'last_error={status["last_error_code"]}, I2C errors={status["i2c_errors"]}')
+                           f'last_error={status["last_error_code"]}, host link errors={errors}')
 
 
 @contextmanager
@@ -485,9 +492,6 @@ def arguments(argv=None):
 
 def main(argv=None):
     args = arguments(argv)
-    if args.transport == 'uart':
-        print('UART controller protocol is not implemented in the current firmware. No flash or test started.', file=sys.stderr)
-        return 2
     if sys.platform != 'linux':
         print('Run the factory tool on the Raspberry Pi fixture.', file=sys.stderr)
         return 2
@@ -514,6 +518,8 @@ def main(argv=None):
             openocd = Path(executable)
             artifacts = factory_artifacts(args.binary) if args.binary else None
             if args.mode == 'flash+test':
+                if artifacts[1].get('transport', 'i2c') != args.transport:
+                    raise ValueError('Firmware transport mismatch. Flash cancelled.')
                 # Check the matching symbols and debugger before erasing the panel.
                 build = bytes.fromhex(artifacts[1]['build_id'])
                 diagnostic = Diagnostics(locate_elf(build, args.binary), openocd, directory)
@@ -521,6 +527,10 @@ def main(argv=None):
                     raise ValueError(f'Factory image is TX{diagnostic.count}, expected TX{args.tx_count}')
             if args.transport == 'i2c':
                 client = Rp2354Client(I2C_DEVICE, I2C_ADDRESS, timeout_ms=1000)
+            elif args.transport == 'uart':
+                from bench_support.uart_client import UartClient
+                client = UartClient()
+            if client:
                 client.reserve_bus()
             if artifacts is not None:
                 flash(args.binary, artifacts, openocd, directory, report)

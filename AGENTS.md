@@ -1,13 +1,15 @@
 # RP2354 development and hardware validation
 
 Read README.md first. This is a self-contained firmware project. Keep the V1 protocol,
-two-stage READ, bus speed, RF/audio behavior and native ROM A/B + TBYB design.
+two-stage I²C READ, bus speed, RF/audio behavior and native ROM A/B + TBYB design.
 
 - Prefer focused tests, firmware builds and relevant real hardware validation;
   mocks are not proof of hardware behavior. Report each category separately.
-- Before an agent-initiated SWD programming attempt, ask the user to place the RP2354 in
-  BOOTSEL and wait for explicit acknowledgement. Never retry hardware connections
-  automatically when BOOTSEL has not been confirmed. User-invoked Flash tasks
+- Rev 1.1 supports direct SWD programming from normal boot. No manual BOOTSEL
+  step or BOOTSEL confirmation is needed. Rev 1.0 has a hardware issue: before
+  agent-initiated programming, ask for BOOTSEL and wait for confirmation.
+  On rev 1.0 never retry hardware connections without that confirmation.
+  Identify unknown revisions before choosing the procedure. User-invoked Flash tasks
   are non-interactive: never add a confirmation prompt to them. Use the factory provisioning
   workflow, including complete flash erase and byte-exact readback verification.
 - With task authorization, use the separate OTA uploader over the Pi. Check bus

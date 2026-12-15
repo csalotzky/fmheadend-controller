@@ -1,6 +1,6 @@
 # FMheadend Controller firmware (RP2354)
 
-Firmware for the FMheadend Controller, based on the RP2354 with **2 MiB flash** (`rp2354-qn8x-v1`). It controls **1–8 physical FM transmitters**, receives PCM over SPI, handles host-generated RDS groups and supports A/B firmware updates. RF is OFF at startup; unavailable PCM is replaced with silence.
+Firmware for the FMheadend Controller, based on the RP2354 with **2 MiB flash** (`rp2354-qn8x-v1`). It controls **1–8 physical FM transmitters**, receives PCM over SPI, handles host-generated RDS groups and supports A/B firmware updates on I²C builds. RF is OFF at startup; unavailable PCM is replaced with silence.
 
 - Controller protocol: **version 1**
 - Firmware application version: **1.0.0** (`firmware_config.h`)
@@ -59,7 +59,14 @@ Set `PICO_SDK_PATH`, `PICO_TOOLCHAIN_PATH` and, if needed, `picotool_DIR` for a 
 
 ### Output files
 
-A standard build generates **16 firmware images**: factory and OTA images for each physical TX count `N = 1..8`.
+The default UART build creates eight factory images (TX1–TX8). The I²C build also creates eight OTA images. Use separate build directories to keep the sets distinct. CMake caches the selection.
+
+```powershell
+.\tools\rp2354_build.ps1 -BuildDirectory "$PWD/build-serial" -Transport UART
+.\tools\rp2354_build.ps1 -BuildDirectory "$PWD/build-i2c" -Transport I2C
+```
+
+The paths below use `build` for the selected directory. Only I²C produces `ota/` files.
 
 ```text
 build/factory/fmheadend_rp2354_txN.bin
@@ -77,7 +84,8 @@ Each binary must stay with its matching `.bin.json` manifest. The filename deter
 |---|---|---|
 | `TX_COUNT` | 8 in `firmware_config.h` | Standard build generates separate TX1–TX8 targets |
 | `FRAMES_PER_PACKET` | 128 | Stereo frames per TX; standard host requires 128 |
-| `DEBUG_UART_ENABLED` | OFF | Optional 115200 8N1 debug output |
+| `HOST_TRANSPORT` | UART | Exactly one of UART (rev 1.1) or I2C (also rev 1.0) |
+| `DEBUG_UART_ENABLED` | OFF | Optional 115200 8N1 debug output on I2C builds only |
 | `FMHEADEND_HOST_I2C_ADDRESS` | `0x62` | Controller 7-bit I²C address (`0x08..0x77`) |
 
 The standard host sends `4 + 512*N` SPI bytes per packet at **375 packets/s**. A different `FRAMES_PER_PACKET` value requires a matching host sender; it is not negotiated at runtime.
@@ -85,20 +93,26 @@ The standard host sends `4 + 512*N` SPI bytes per packet at **375 packets/s**. A
 Enable or disable UART diagnostics in an existing build:
 
 ```sh
-cmake -S . -B build -DDEBUG_UART_ENABLED=ON
+cmake -S . -B build -DHOST_TRANSPORT=I2C -DDEBUG_UART_ENABLED=ON
 cmake --build build --parallel
 # To disable again:
-cmake -S . -B build -DDEBUG_UART_ENABLED=OFF
+cmake -S . -B build -DHOST_TRANSPORT=I2C -DDEBUG_UART_ENABLED=OFF
 cmake --build build --parallel
 ```
 
-UART output uses the firmware's designated debug connection; confirm the board's wiring before enabling it.
+### UART host protocol
+
+UART0 uses RP GPIO28 TX and GPIO29 RX (Pi header pins 10 and 8), 115200 8N1 with no flow control. Reserve the port for binary traffic. CMake rejects debug logging on UART builds. The internal QN I²C bus is unchanged.
+
+Send one complete V1 request at a time (command, target, length, payload, CRC16). The controller replies once execution finishes (status, length, payload, CRC16). Read the two-byte header and then length + 2 bytes from the same stream. There is no I²C polling delay or second request. A 20 ms inter-byte gap abandons an incomplete request. After a timeout, discard stale input and handshake again before further commands. Never blindly replay a write.
+
+Only FLASH_UPDATE STATUS is available over UART for build identification. UART OTA requires a future explicit acknowledgement before reboot. Use SWD to change transport. The existing I²C daemon requires an I²C image.
 
 ## 2. Initial installation (SWD)
 
 > **Destructive:** provisioning erases the **entire 2 MiB flash**, including both application slots and update journals. The supplied provisioning script installs **TX8 factory firmware only**. Do not use it on a TX1–TX7 board.
 
-Connect a suitable Debug Probe and put the RP2354 into **BOOTSEL**. After building, optionally validate artifacts without accessing hardware:
+Connect a suitable Debug Probe. **Rev 1.1** supports direct SWD from normal boot. **Rev 1.0** requires BOOTSEL due to a hardware issue. After building, optionally validate artifacts without accessing hardware:
 
 ```powershell
 python tools/rp2354_provision.py --build-dir build --dry-run
@@ -121,7 +135,7 @@ The script checks the chip family and 2 MiB flash size, then:
 
 It verifies the **entire flash by readback** before requesting a cold reset. Results are saved to `build/provision-openocd.log` and `build/provision-readback.bin`.
 
-If readback succeeds but the reset is not acknowledged, release BOOTSEL, reset manually and check Controller status; **do not erase again solely because the reset failed**. Failed readback means provisioning is not verified.
+If readback succeeds but the reset is not acknowledged, release BOOTSEL if held, reset manually and check Controller status; **do not erase again solely because the reset failed**. Failed readback means provisioning is not verified.
 
 **Never flash the ELF or UF2 as a flat image at `0x10000000`:** that overwrites the partition table. The ROM maps the selected A/B application image to that runtime address; factory firmware is physically installed at `0x10004000`.
 
@@ -152,7 +166,7 @@ Install `pytest` separately. Set `PICOTOOL` to picotool 2.3.1 for partition test
 ### Raspberry Pi factory fixture
 
 Run the factory tool from the fixture with the rev 1.1 HAT attached. It uses
-GPIO24/25 for SWD, `/dev/i2c-8` at `0x62` for Controller commands, and the `muxd`
+GPIO24/25 for SWD, `/dev/serial0` (UART) or `/dev/i2c-8` at `0x62` (I²C), and the `muxd`
 sockets in `/run/fmheadend`. It needs the Raspberry Pi OpenOCD package, an
 ARM-capable GDB for live diagnostics, and the bench Python requirements. Keep
 `fmheadendd` inactive and leave the PCM sockets free. The RF sequence requires
@@ -160,11 +174,11 @@ the operator's RF measurement setup to be connected before running it.
 
 ```sh
 python3 tools/rp2354_factory.py --mode flash --firmware build/factory/fmheadend_rp2354_tx8.bin
-python3 tools/rp2354_factory.py --mode flash+test --firmware build/factory/fmheadend_rp2354_tx8.bin --transport i2c --tx-num 8
-python3 tools/rp2354_factory.py --mode test --transport i2c --tx-num 8
+python3 tools/rp2354_factory.py --mode flash+test --firmware build/factory/fmheadend_rp2354_tx8.bin --transport uart --tx-num 8
+python3 tools/rp2354_factory.py --mode test --transport uart --tx-num 8
 ```
 
-Put the Controller in BOOTSEL before either flash mode. Flashing erases the full
+Rev 1.1 needs no manual BOOTSEL step. Flashing erases the full
 device, verifies the full readback, and requests normal boot. Supply the factory
 binary with its `.bin.json` manifest and the stock `partitions.bin`. The tool
 finds the partition file beside the image or one level above `factory/`.
@@ -186,9 +200,7 @@ paused so a subsequent run can reuse it.
 Test modes require the ELF belonging to the running build. Keep it alongside
 the factory image for `flash+test`; successful flash runs cache a matching ELF.
 For `test` on an existing board, the tool also checks `build*/factory`,
-`build*/ota` and `symbols/<running-build-id>.elf`. The `uart` transport choice
-becomes usable when the binary Controller protocol is available on UART. Until
-then the tool rejects that choice before flashing or testing.
+`build*/ota` and `symbols/<running-build-id>.elf`. Use `--transport i2c` for I²C firmware. Factory manifests identify the transport, with legacy images treated as I²C. A mismatch aborts before erase. For UART enable the Pi hardware serial port and keep the serial console and login getty off that port.
 
 ## 4. I²C firmware updates
 
