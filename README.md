@@ -1,6 +1,6 @@
 # FMheadend Controller firmware (RP2354)
 
-Firmware for the FMheadend Controller, based on the RP2354 with **2 MiB flash** (`rp2354-qn8x-v1`). It controls **1–8 physical FM transmitters**, receives PCM over SPI, handles host-generated RDS groups and supports A/B firmware updates on I²C builds. RF is OFF at startup; unavailable PCM is replaced with silence.
+Firmware for the FMheadend Controller, based on the RP2354 with **2 MiB flash** (`rp2354-qn8x-v1`). It controls **1–8 physical FM transmitters**, receives PCM over SPI, handles host-generated RDS groups and supports A/B firmware updates over UART and I²C. RF is OFF at startup; unavailable PCM is replaced with silence.
 
 - Controller protocol: **version 1**
 - Firmware application version: **1.0.0** (`firmware_config.h`)
@@ -59,14 +59,14 @@ Set `PICO_SDK_PATH`, `PICO_TOOLCHAIN_PATH` and, if needed, `picotool_DIR` for a 
 
 ### Output files
 
-The default UART build creates eight factory images (TX1–TX8). The I²C build also creates eight OTA images. Use separate build directories to keep the sets distinct. CMake caches the selection.
+Each transport build creates eight factory images and eight OTA images (TX1–TX8). Use separate build directories to keep the sets distinct. CMake caches the selection.
 
 ```powershell
 .\tools\rp2354_build.ps1 -BuildDirectory "$PWD/build-serial" -Transport UART
 .\tools\rp2354_build.ps1 -BuildDirectory "$PWD/build-i2c" -Transport I2C
 ```
 
-The paths below use `build` for the selected directory. Only I²C produces `ota/` files.
+The paths below use `build` for the selected directory. OTA images are tied to the selected transport.
 
 ```text
 build/factory/fmheadend_rp2354_txN.bin
@@ -106,7 +106,7 @@ UART0 uses RP GPIO28 TX and GPIO29 RX (Pi header pins 10 and 8), 115200 8N1 with
 
 Send one complete V1 request at a time (command, target, length, payload, CRC16). The controller replies once execution finishes (status, length, payload, CRC16). Read the two-byte header and then length + 2 bytes from the same stream. There is no I²C polling delay or second request. A 20 ms inter-byte gap abandons an incomplete request. After a timeout, discard stale input and handshake again before further commands. Never blindly replay a write.
 
-Only FLASH_UPDATE STATUS is available over UART for build identification. UART OTA requires a future explicit acknowledgement before reboot. Use SWD to change transport. The existing I²C daemon requires an I²C image.
+UART and I²C carry the same FLASH_UPDATE requests and replies. Use SWD to change transport. The existing I²C daemon requires an I²C image.
 
 ## 2. Initial installation (SWD)
 
@@ -202,15 +202,27 @@ the factory image for `flash+test`; successful flash runs cache a matching ELF.
 For `test` on an existing board, the tool also checks `build*/factory`,
 `build*/ota` and `symbols/<running-build-id>.elf`. Use `--transport i2c` for I²C firmware. Factory manifests identify the transport, with legacy images treated as I²C. A mismatch aborts before erase. For UART enable the Pi hardware serial port and keep the serial console and login getty off that port.
 
-## 4. I²C firmware updates
+## 4. Firmware updates over UART or I²C
 
-Once the board has a valid A/B installation, subsequent updates use **`fmheadend-controller-update`**, installed with the host `fmheadendd` Python package. The updater includes its own image/manifest validation and needs only the matching OTA `.bin` and adjacent `.bin.json`; no firmware source checkout is required. SWD provisioning remains a tool of this Controller repository.
+Provision an explicit-ACK capable factory image once using SWD. Use the same
+transport and TX population for subsequent OTA updates. Keep the matching
+`.bin.json` and `.elf` beside each OTA image. Stop other controller clients
+before updating. The tester checks that RF is OFF before and after the update.
 
-Choose the matching `build/ota/fmheadend_rp2354_txN.bin` and `.bin.json`. Stop other Controller clients before starting an update. Successful updates leave **RF OFF**.
+```sh
+python3 tools/rp2354_factory.py --mode ota --transport uart --tx-num 8 --firmware build-serial/ota/fmheadend_rp2354_tx8.bin
+python3 tools/rp2354_factory.py --mode ota --transport i2c --tx-num 8 --firmware build-i2c/ota/fmheadend_rp2354_tx8.bin
+```
 
-Detailed documentation is maintained in the host repository:
+Both transports use BEGIN, WRITE, VERIFY, ACTIVATE, ACK, CONFIRM and ACK in
+that order, with STATUS checks across the two reboots. ACTIVATE prepares a
+trial boot and CONFIRM records the ROM buy. ACK is FLASH_UPDATE subcommand
+`7`, followed by the acknowledged subcommand byte and the 16-byte verified
+build ID. Its reply is the standard OTA status. STATUS byte 111 is `1` for
+explicit-ACK support. A matching ACK schedules reboot after 500 ms. Reading an
+ACTIVATE or CONFIRM reply alone never triggers reboot. The legacy host updater
+requires an update for this handshake.
 
-- [RP2354 firmware installation and update](https://github.com/csalotzky/fmheadend/blob/master/docs/rp2354-firmware-update.md) — I²C uploader commands, A/B boot, rollback and recovery.
-- [Controller protocol](https://github.com/csalotzky/fmheadend/blob/master/docs/controller-protocol.md) — I²C command frames, status codes and SPI audio format.
-
-The build, SWD and test instructions above work with this repository alone. Neither offline tests nor successful flash readback establish RF/audio performance or power-loss-safe OTA on every board.
+If a transaction fails, use STATUS to identify the running slot and the state
+before taking recovery action. The fixture stops on failure and does not
+blindly repeat side-effecting messages.

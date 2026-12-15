@@ -83,9 +83,25 @@ static void upload(void) {
     assert(get(reply+5)==sizeof(image_bytes));
 
 }
+static void ack(uint8_t command) {
+    uint8_t packet[18]={FU_ACK,command};
+    unsigned before=reboots, normal_before=normal_reboots;
+    flash_update_poll(1000);
+    assert(reboots==before && normal_reboots==normal_before);
+    assert(flash_update_execute(packet,sizeof(packet),reply)); /* Wrong build. */
+    memset(packet+2,0x55,16);
+    packet[1]=FU_STATUS;
+    assert(flash_update_execute(packet,sizeof(packet),reply));
+    packet[1]=command;
+    assert(!flash_update_execute(packet,sizeof(packet),reply));
+    flash_update_poll(2000);
+    flash_update_poll(2499);
+    assert(reboots==before && normal_reboots==normal_before);
+    flash_update_poll(2500);
+}
 static void trial(void) {
     upload();assert(!command(FU_VERIFY));assert(!command(FU_ACTIVATE));
-    flash_update_ack_consumed(FU_ACTIVATE);
+    ack(FU_ACTIVATE);
     environment_state.boot^=1;environment_state.tbyb=1;environment_state.minor=1;
     memset(environment_state.build,0x55,16);flash_update_init(&ops);
 }
@@ -103,14 +119,13 @@ int main(void) {
         upload();assert(!command(FU_VERIFY));assert(reply[1]==FU_VERIFIED);
         assert(!memcmp(flash+(boot ? FU_SLOT_A : FU_SLOT_B),image_bytes,sizeof(image_bytes)));
         assert(!command(FU_ACTIVATE));assert(!reboots);
-        flash_update_ack_consumed(FU_STATUS);assert(!reboots);
-        flash_update_ack_consumed(FU_ACTIVATE);assert(reboots==1);
+        ack(FU_ACTIVATE);assert(reboots==1);
         environment_state.boot^=1;environment_state.tbyb=1;environment_state.minor=1;
         memset(environment_state.build,0x55,16);flash_update_init(&ops);
         saved=erases;assert(flash_update_execute(begin,sizeof(begin),reply));assert(erases==saved);
         assert(!command(FU_CONFIRM) && buys==1 && normal_reboots==0);
         status();assert(reply[1]==FU_CONFIRMED && reply[4]==0);
-        assert(!command(FU_CONFIRM) && buys==1);flash_update_ack_consumed(FU_CONFIRM);
+        assert(!command(FU_CONFIRM) && buys==1);ack(FU_CONFIRM);
         assert(normal_reboots==1);flash_update_init(&ops);status();assert(!reply[6]);
         /* A new upload of the same image remains a real write in either direction. */
         upload();assert(!command(FU_VERIFY));

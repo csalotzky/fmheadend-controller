@@ -85,6 +85,17 @@ class Report:
                 message += f', {details["qn_i2c_failures"]} internal I2C errors'
         elif test == 'flash-readback':
             message = 'Full flash readback verified'
+        elif test == 'ota-begin':
+            message = f'OTA upload started in slot {details["slot"]}, {details["size"]} bytes'
+        elif test == 'ota-write':
+            message = f'OTA upload committed, {details["size"]} bytes'
+        elif test == 'ota-verify':
+            message = f'OTA image verified, build {details["build"]}'
+        elif test == 'ota-ack':
+            message = f'OTA {details["operation"]} acknowledged'
+        elif test in ('ota-trial-boot', 'ota-confirmed-boot'):
+            stage = 'trial' if test == 'ota-trial-boot' else 'confirmed'
+            message = f'OTA {stage} boot verified in slot {details["slot"]}, build {details["build"]}'
         elif test == 'overall':
             message = f'Overall result\nReport: {details["report"]}'
         elif test == 'availability':
@@ -464,29 +475,32 @@ def flash(image, artifacts, openocd, directory, report):
             report.record('flash-readback', 'PASS', build=metadata['build_id'],
                           sha256=hashlib.sha256(readback.read_bytes()).hexdigest())
             ocd.command('cold_reset')
-    elf = image.with_suffix('.elf')
-    if matching_elf(elf, bytes.fromhex(metadata['build_id'])):
-        symbols = ROOT / 'symbols'
-        symbols.mkdir(exist_ok=True)
-        shutil.copyfile(elf, symbols / f'{metadata["build_id"]}.elf')
+    cache_symbols(image.with_suffix('.elf'), metadata['build_id'])
+
+
+def cache_symbols(elf, build_id):
+    destination = ROOT / 'symbols' / f'{build_id}.elf'
+    if elf.resolve() != destination.resolve() and matching_elf(elf, bytes.fromhex(build_id)):
+        destination.parent.mkdir(exist_ok=True)
+        shutil.copyfile(elf, destination)
 
 
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--mode', required=True, choices=('flash', 'flash+test', 'test'))
-    parser.add_argument('--firmware', dest='binary', type=Path, help='factory firmware .bin file')
+    parser.add_argument('--mode', required=True, choices=('flash', 'flash+test', 'test', 'ota'))
+    parser.add_argument('--firmware', dest='binary', type=Path, help='factory or OTA firmware .bin file')
     parser.add_argument('--transport', choices=('i2c', 'uart'), help='Controller connection for testing')
     parser.add_argument('--tx-num', dest='tx_count', type=int, choices=range(1, 9),
                         help='expected physical transmitter count')
     args = parser.parse_args(argv)
     if args.mode == 'test' and args.binary is not None:
-        parser.error('--firmware is only used with flash and flash+test')
+        parser.error('--firmware is only used with flash, flash+test and ota')
     if args.mode != 'test' and args.binary is None:
-        parser.error('--firmware is required for flash and flash+test')
+        parser.error('--firmware is required for flash, flash+test and ota')
     if args.mode == 'flash' and (args.transport is not None or args.tx_count is not None):
-        parser.error('--transport and --tx-num are only used with test and flash+test')
+        parser.error('--transport and --tx-num are only used with test, flash+test and ota')
     if args.mode != 'flash' and args.transport is None:
-        parser.error('--transport is required for test and flash+test')
+        parser.error('--transport is required for test, flash+test and ota')
     return args
 
 
@@ -516,7 +530,10 @@ def main(argv=None):
             if not executable:
                 raise RuntimeError('OpenOCD with RP2350 and Raspberry Pi SWD support is required')
             openocd = Path(executable)
-            artifacts = factory_artifacts(args.binary) if args.binary else None
+            ota = load_artifact(args.binary) if args.mode == 'ota' else None
+            if ota and ota[1].get('transport') != args.transport:
+                raise ValueError('OTA image transport mismatch. Update cancelled.')
+            artifacts = factory_artifacts(args.binary) if args.binary and not ota else None
             if args.mode == 'flash+test':
                 if artifacts[1].get('transport', 'i2c') != args.transport:
                     raise ValueError('Firmware transport mismatch. Flash cancelled.')
@@ -537,7 +554,27 @@ def main(argv=None):
                 if client:
                     # The eight sequential QN boot routines each allow three attempts.
                     time.sleep(8)
-            if client:
+            if ota:
+                from rp2354_ota import update
+
+                info = client.get_info()
+                count = info['modulator_count']
+                if args.tx_count is not None and count != args.tx_count:
+                    raise ValueError(f'Running firmware is TX{count}, expected TX{args.tx_count}')
+                build_id = ota[1]['build_id']
+                elf = locate_elf(bytes.fromhex(build_id), args.binary)
+                symbols = Diagnostics(elf, openocd, directory)
+                if symbols.count != count:
+                    raise ValueError(f'OTA image is TX{symbols.count}, expected TX{count}')
+                status = client.get_status()
+                verify_rf_state(status)
+                verify_controller(status)
+                update(client, *ota, report, count)
+                final_status = client.get_status()
+                verify_rf_state(final_status)
+                verify_controller(final_status)
+                cache_symbols(elf, build_id)
+            elif client:
                 run_tests(client, args, artifacts[1] if artifacts else None, openocd, directory, report)
         except TestFailed:
             pass  # The failed check already recorded the reason.

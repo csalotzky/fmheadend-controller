@@ -40,8 +40,6 @@ class SerialTest(unittest.TestCase):
         client.reserve_bus()
         with self.assertRaises(p.HardwareUnavailable):
             UartClient(client.device).reserve_bus()
-        with self.assertRaises(ValueError):
-            client._exchange(p.Command.FLASH_UPDATE, 255, b'\x05')
 
         def respond(bad=False):
             request = b''

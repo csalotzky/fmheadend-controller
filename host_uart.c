@@ -1,6 +1,9 @@
 #include "host_uart.h"
 #include "host_service.h"
 #include "board.h"
+#ifdef FMHEADEND_FLASH_UPDATE
+#include "flash_update.h"
+#endif
 #include "pico/stdlib.h"
 #include "hardware/irq.h"
 #include "hardware/uart.h"
@@ -88,5 +91,9 @@ void host_uart_poll(void)
             atomic_store(&ready, false);
         }
     }
+#ifdef FMHEADEND_FLASH_UPDATE
+    flash_update_poll((uint32_t)(time_us_64()/1000));
+    if(!flash_update_maintenance())
+#endif
     rds_tx_service(&host.rds_tx, &host.qn, host.rds);
 }

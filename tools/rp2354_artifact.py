@@ -32,7 +32,7 @@ def inspect_image(data, *, factory=False):
         tbyb=not factory,size=len(data),sha256=hashlib.sha256(data).hexdigest(),
         build_id=data[marker+16:marker+32].hex(),
         firmware_version=data[marker+32:marker+48].split(b'\0',1)[0].decode('ascii'),rom_version=[major,minor])
-    if factory and data[marker+52:marker+60] in (b'FM:UART\0', b'FM:I2C\0\0'):
+    if data[marker+52:marker+60] in (b'FM:UART\0', b'FM:I2C\0\0'):
         result['transport']=data[marker+55:marker+60].rstrip(b'\0').decode().lower()
     return result
 

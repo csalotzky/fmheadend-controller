@@ -17,9 +17,11 @@ void restore_interrupts(uint32_t s) { (void)s; }
 static size_t room, size;
 static uint8_t out[HOST_RESPONSE_MAX];
 static unsigned updates;
+void flash_update_poll(uint32_t now) { (void)now; }
 bool flash_update_maintenance(void) { return false; }
 uint8_t flash_update_execute(const uint8_t *p,size_t n,uint8_t *r) {
-    assert(n==1 && p[0]==FU_STATUS);
+    assert(n==1);
+    if(p[0]!=FU_STATUS) return HOST_INVALID_COMMAND;
     memset(r,0,FU_REPLY_SIZE);
     ++updates;
     return HOST_OK;

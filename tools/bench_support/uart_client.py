@@ -70,8 +70,6 @@ class UartClient(Rp2354Client):
         return bytes(data)
 
     def _exchange(self, command, target, payload=b'', *, decode=None):
-        if command == p.Command.FLASH_UPDATE and payload != bytes([p.FlashCommand.STATUS]):
-            raise ValueError('UART only supports FLASH_UPDATE STATUS')
         packet = p.request(command, target, payload)
         stage = 'open'
         try:
@@ -89,6 +87,8 @@ class UartClient(Rp2354Client):
                     logging.getLogger(__name__).warning(
                         'Discarded pre-request UART input: %s', stale.hex())
             deadline = time.monotonic() + (self.timeout_ms + p.RESPONSE_WAIT_MS[command]) / 1000
+            if command == p.Command.FLASH_UPDATE:
+                deadline = time.monotonic() + 3
             stage = 'write'
             self._transfer(deadline, packet=packet)
             stage = 'header'

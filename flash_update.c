@@ -10,6 +10,8 @@ static uint16_t major, minor;
 static uint32_t size, accepted, committed, sequence, record_sector;
 static bool maintenance, maintenance_requested;
 static uint8_t reboot_command;
+static bool reboot_acked, reboot_timer_started;
+static uint32_t reboot_start_ms;
 static _Alignas(4) uint8_t page[256];
 static uint32_t get32(const uint8_t *p) { return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
 static void put32(uint8_t *p,uint32_t v) { for(unsigned i=0;i<4;++i) p[i]=v>>(8*i); }
@@ -59,6 +61,7 @@ static bool verified(bool bought) {
 }
 void flash_update_init(const fu_ops_t *ops) {
     io=ops; state=FU_IDLE; error=0; target=255; size=accepted=committed=sequence=record_sector=0;
+    reboot_acked=reboot_timer_started=false;
     maintenance=maintenance_requested=false; reboot_command=0; memset(digest,0,32); memset(build,0,16);
     if(!layout()) { error=FU_E_LAYOUT; return; }
     uint8_t a[256],b[256],*r=NULL;
@@ -94,21 +97,41 @@ static void status(uint8_t *r) {
     memcpy(r+68,env.build,16); put32(r+84,(uint32_t)env.minor<<16|env.major);
     memcpy(r+88,env.version,16); put32(r+104,FU_SLOT_SIZE); r[108]=FU_CHUNK;
     r[110]=env.valid ? (env.boot^1u) : 255;
+    r[111]=1; /* Explicit reboot ACK capability. */
 }
 static void write_ack(uint8_t *r) { r[0]=FU_FORMAT; put32(r+1,accepted); put32(r+5,committed); }
 static uint8_t fail(uint8_t e) { error=e; return e==FU_E_FLASH || e==FU_E_ROM || e==FU_E_QUIESCE ? 6 : 3; }
 bool flash_update_maintenance(void) { return maintenance_requested; }
-void flash_update_ack_consumed(uint8_t command) {
-    if(!reboot_command || command!=reboot_command) return;
+void flash_update_poll(uint32_t now_ms) {
+    if(!reboot_acked) return;
+    if(!reboot_timer_started) {
+        reboot_start_ms=now_ms;
+        reboot_timer_started=true;
+        return;
+    }
+    /* Leave time for the identical ACK reply on either link. */
+    if(now_ms-reboot_start_ms<500) return;
+    uint8_t command=reboot_command;
     reboot_command=0;
+    reboot_acked=reboot_timer_started=false;
     if(!io->reboot(command==FU_ACTIVATE ? base() : FU_NORMAL_REBOOT)) error=FU_E_ROM;
 }
 uint8_t flash_update_execute(const uint8_t *p,size_t n,uint8_t *r) {
     if(!n) return fail(FU_E_ARGUMENT);
     uint8_t cmd=p[0];
-    if(cmd<FU_BEGIN || cmd>FU_CONFIRM) return 1;
+    if(cmd<FU_BEGIN || cmd>FU_ACK) return 1;
     if(cmd==FU_STATUS) { if(n!=1) return fail(FU_E_ARGUMENT); status(r); return 0; }
     if(!layout()) return fail(FU_E_LAYOUT);
+    if(cmd==FU_ACK) {
+        if(n!=18) return fail(FU_E_ARGUMENT);
+        if(!reboot_command || p[1]!=reboot_command || memcmp(p+2,build,16))
+            return fail(FU_E_STATE);
+        reboot_acked=true;
+        error=0;
+        status(r);
+        return 0;
+    }
+    if(reboot_acked) return 4;
     if(cmd==FU_BEGIN) {
         if(n!=FU_BEGIN_SIZE || get32(p+1)<512 || get32(p+1)>FU_SLOT_SIZE)
             return fail(FU_E_ARGUMENT);

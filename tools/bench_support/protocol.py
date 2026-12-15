@@ -326,6 +326,7 @@ class FlashCommand(IntEnum):
     VERIFY = 4
     ACTIVATE = 5
     CONFIRM = 6
+    ACK = 7
 
 
 # First read after foreground dispatch. Further reads poll the immutable BUSY
@@ -347,6 +348,9 @@ def validate_flash_payload(payload):
     elif sub == FlashCommand.WRITE:
         if not 6 <= len(payload) <= 255:
             raise ValueError('WRITE requires offset and 1..250 bytes')
+    elif sub == FlashCommand.ACK:
+        if len(payload) != 18 or payload[1] not in (FlashCommand.ACTIVATE, FlashCommand.CONFIRM):
+            raise ValueError('ACK requires ACTIVATE or CONFIRM and a 16-byte build ID')
     elif len(payload) != 1:
         raise ValueError('Invalid FLASH_UPDATE payload length')
 
@@ -363,7 +367,7 @@ def parse_flash_write(data):
 def parse_flash_status(data):
     if (len(data) != 112 or data[0] != 2 or data[1] > 6 or data[4] not in (0, 1, 255) or
             any(data[i] not in (0, 1, 255) for i in (2, 3, 110)) or
-            data[5] > 10 or data[6] > 1 or data[7] > 1 or data[111]):
+            data[5] > 10 or data[6] > 1 or data[7] > 1 or data[111] not in (0, 1)):
         raise IncompatibleProtocol('Expected session-free OTA format 2 status')
     accepted, committed, size = struct.unpack_from('<III', data, 8)
     if committed > accepted or accepted > size or size > 0xf0000:
@@ -375,4 +379,4 @@ def parse_flash_status(data):
                 version=struct.unpack_from('<HH', data, 84),
                 firmware_version=_text(data[88:104], 'firmware_version'),
                 capacity=struct.unpack_from('<I',data,104)[0],
-                chunk=struct.unpack_from('<H',data,108)[0], inactive=data[110])
+                chunk=struct.unpack_from('<H',data,108)[0], inactive=data[110], explicit_ack=bool(data[111]))

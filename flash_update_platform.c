@@ -151,13 +151,14 @@ static bool image(uint32_t off,uint32_t n,bool tbyb,uint16_t major,uint16_t mino
 }
 /* Identity is read from the verified binary, never supplied as an upload ID. */
 static bool inspect(uint32_t off,uint32_t n,uint16_t *major,uint16_t *minor,uint8_t *id) {
-    uint8_t data[256+51],magic[16]; bool found=false;
+    uint8_t data[256+59],magic[16],transport[8]; bool found=false;
     for(unsigned j=0;j<16;++j) magic[j]=identity.magic[j];
+    for(unsigned j=0;j<8;++j) transport[j]=identity.transport[j];
     for(uint32_t pos=0;pos<n;pos+=256) {
         uint32_t len=n-pos<sizeof(data) ? n-pos : sizeof(data);
         if(!read_flash(off+pos,data,len)) return false;
-        for(unsigned j=0;j<256 && j+52<=len;++j) if(!memcmp(data+j,magic,16)) {
-            if(found) return false;
+        for(unsigned j=0;j<256 && j+60<=len;++j) if(!memcmp(data+j,magic,16)) {
+            if(found || memcmp(data+j+52,transport,8)) return false;
             found=true; memcpy(id,data+j+16,16);
             *major=data[j+48]|(uint16_t)data[j+49]<<8;
             *minor=data[j+50]|(uint16_t)data[j+51]<<8;
