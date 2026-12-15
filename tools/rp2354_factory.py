@@ -19,16 +19,13 @@ import time
 from bench_support import protocol
 from bench_support.errors import DependencyUnavailable
 from bench_support.linux_client import Rp2354Client
-from rp2354_artifact import load_artifact
+from rp2354_artifact import BUILD_MARKER, PARTITIONS_SHA256, load_artifact
 from rp2354_provision import OpenOcd, program_factory
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = Path('/run/fmheadend')
 I2C_DEVICE = '/dev/i2c-8'
 I2C_ADDRESS = 0x62
-# Canonical 2 MiB A/B layout generated from partitions.json by picotool 2.3.1.
-PARTITIONS_SHA256 = '712ca8196c81d6eb5d0c6a09bcc3e10765898c556d5c3adb8a90df84867419be'
-BUILD_MARKER = b'FMHEADEND-OTA-V1'
 CID_READS = 100
 FREQUENCY = 87500
 ATTENUATION = 40.5

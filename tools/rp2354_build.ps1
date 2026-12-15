@@ -2,12 +2,19 @@ param([string]$BuildDirectory = "", [switch]$Provision, [ValidateSet("UART","I2C
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if (!$BuildDirectory) { $BuildDirectory = Join-Path $project 'build' }
-$sdkRoot = Join-Path $env:USERPROFILE '.pico-sdk'
-$cmake = Join-Path $sdkRoot 'cmake/v4.3.4/bin/cmake.exe'
-$env:PICO_SDK_PATH = Join-Path $sdkRoot 'sdk/2.3.1'
-$env:PICO_TOOLCHAIN_PATH = Join-Path $sdkRoot 'toolchain/15_2_Rel1'
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    $sdkRoot = Join-Path $env:USERPROFILE '.pico-sdk'
+    $cmake = Join-Path $sdkRoot 'cmake/v4.3.4/bin/cmake.exe'
+    $env:PICO_SDK_PATH = Join-Path $sdkRoot 'sdk/2.3.1'
+    $env:PICO_TOOLCHAIN_PATH = Join-Path $sdkRoot 'toolchain/15_2_Rel1'
+    $configureOptions = @("-DCMAKE_MAKE_PROGRAM=$sdkRoot/ninja/v1.13.2/ninja.exe",
+                          "-Dpicotool_DIR=$sdkRoot/picotool/2.3.1/picotool")
+} else {
+    $cmake = 'cmake'
+    $configureOptions = @()
+    if ($env:PICOTOOL_DIR) { $configureOptions += "-Dpicotool_DIR=$env:PICOTOOL_DIR" }
+}
 # A copied build cache contains absolute paths. Reconfigure it at the new root.
-$configureOptions = @()
 $cache = Join-Path $BuildDirectory 'CMakeCache.txt'
 if (Test-Path $cache) {
     $sourceLine = Get-Content $cache | Where-Object { $_ -match '^CMAKE_HOME_DIRECTORY:INTERNAL=' } | Select-Object -First 1
@@ -16,7 +23,7 @@ if (Test-Path $cache) {
     }
 }
 if ($Transport) { $configureOptions += "-DHOST_TRANSPORT=$($Transport.ToUpperInvariant())" }
-& $cmake @configureOptions -S $project -B $BuildDirectory -G Ninja "-DCMAKE_MAKE_PROGRAM=$sdkRoot/ninja/v1.13.2/ninja.exe" "-Dpicotool_DIR=$sdkRoot/picotool/2.3.1/picotool" -DCMAKE_BUILD_TYPE=Release
+& $cmake @configureOptions -S $project -B $BuildDirectory -G Ninja -DCMAKE_BUILD_TYPE=Release
 if ($LASTEXITCODE) { throw 'RP2354 configure failed' }
 & $cmake --build $BuildDirectory --parallel
 if ($LASTEXITCODE) { throw 'RP2354 build failed' }

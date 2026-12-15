@@ -5,6 +5,10 @@ import json
 import struct
 from pathlib import Path
 
+BUILD_MARKER = b'FMHEADEND-OTA-V1'
+# Canonical 2 MiB A/B layout generated from partitions.json by picotool 2.3.1.
+PARTITIONS_SHA256 = '712ca8196c81d6eb5d0c6a09bcc3e10765898c556d5c3adb8a90df84867419be'
+
 
 def inspect_image(data, *, factory=False):
     if not 512 <= len(data) <= 0xf0000:
@@ -21,7 +25,7 @@ def inspect_image(data, *, factory=False):
         raise ValueError('Require versioned ARM-S XIP IMAGE_DEF; OTA must be TBYB')
     if i+delta+20!=len(data) or struct.unpack_from('<5I',data,i+delta)!=(0xffffded3,0x1fe,0x1ff,(-delta)&0xffffffff,0xab123579):
         raise ValueError('Invalid SDK IMAGE_DEF block loop')
-    magic=b'FMHEADEND-OTA-V1'
+    magic=BUILD_MARKER
     marker=data.find(magic)
     if marker<0 or data.find(magic,marker+1)>=0 or marker+52>len(data):
         raise ValueError('Missing or ambiguous application identity')

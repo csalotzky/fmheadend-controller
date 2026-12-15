@@ -1,0 +1,99 @@
+name: Build controller firmware
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc[0-9]+'
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: cmake -S tests -B build-tests -G Ninja
+      - run: cmake --build build-tests
+      - run: ctest --test-dir build-tests --output-on-failure
+
+  firmware:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        transport: [uart, i2c]
+    env:
+      TRANSPORT: ${{ matrix.transport }}
+      ARM_ARCHIVE: arm-gnu-toolchain-15.2.rel1-x86_64-arm-none-eabi.tar.xz
+      PICOTOOL_ARCHIVE: picotool-2.3.1-x86_64-lin.tar.gz
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Fetch Pico SDK 2.3.1
+        uses: actions/checkout@v7
+        with:
+          repository: raspberrypi/pico-sdk
+          ref: 079c6f39023649b154152db30f1d781e884879bc
+          submodules: recursive
+          path: build-sdk
+          persist-credentials: false
+      - name: Install pinned ARM GCC and picotool
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o "$ARM_ARCHIVE" "https://developer.arm.com/-/media/Files/downloads/gnu/15.2.rel1/binrel/$ARM_ARCHIVE"
+          curl -fsSL --retry 3 -o "$PICOTOOL_ARCHIVE" "https://github.com/raspberrypi/pico-sdk-tools/releases/download/v2.3.1-0/$PICOTOOL_ARCHIVE"
+          printf '%s  %s\n' 597893282ac8c6ab1a4073977f2362990184599643b4c5ee34870a8215783a16 "$ARM_ARCHIVE" | sha256sum --check
+          printf '%s  %s\n' 878a1a1e7d8336b8be60300c7218f366d9790c0d3a211b181d6d172e80b1248e "$PICOTOOL_ARCHIVE" | sha256sum --check
+          tar -xf "$ARM_ARCHIVE"
+          tar -xf "$PICOTOOL_ARCHIVE"
+          "$RUNNER_TEMP/picotool/picotool" version
+          {
+            echo "PICO_SDK_PATH=$GITHUB_WORKSPACE/build-sdk"
+            echo "PICO_TOOLCHAIN_PATH=$RUNNER_TEMP/${ARM_ARCHIVE%.tar.xz}"
+            echo "PICOTOOL_DIR=$RUNNER_TEMP/picotool"
+          } >> "$GITHUB_ENV"
+      - name: Build all TX variants
+        shell: pwsh
+        run: ./tools/rp2354_build.ps1 -BuildDirectory (Join-Path $PWD 'build-release') -Transport $env:TRANSPORT
+      - name: Verify and package binaries
+        shell: bash
+        run: python3 tools/rp2354_package.py build-release "$TRANSPORT" "fmheadend-controller-$TRANSPORT.zip"
+      - name: Upload firmware bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: controller-${{ matrix.transport }}
+          path: fmheadend-controller-${{ matrix.transport }}.zip
+          compression-level: 0
+          if-no-files-found: error
+
+  release:
+    needs: [tests, firmware]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: controller-*
+          merge-multiple: true
+      - name: Create draft prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc[0-9]+$ ]]
+          test -s fmheadend-controller-uart.zip
+          test -s fmheadend-controller-i2c.zip
+          sha256sum fmheadend-controller-{uart,i2c}.zip > SHA256SUMS
+          gh release create "$TAG" fmheadend-controller-{uart,i2c}.zip SHA256SUMS \
+            --verify-tag --title "$TAG" --generate-notes --draft --prerelease
