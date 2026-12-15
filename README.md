@@ -149,6 +149,47 @@ python -m pytest tests/test_rp2354_provision.py tests/test_rp2354_partitions.py
 
 Install `pytest` separately. Set `PICOTOOL` to picotool 2.3.1 for partition tests; otherwise those checks skip. The optional bench tools under `tools/` may access hardware and enable RF; **do not run them as offline tests**. Tools requiring Pydantic models use `tools/requirements-bench.txt`.
 
+### Raspberry Pi factory fixture
+
+Run the factory tool from the fixture with the rev 1.1 HAT attached. It uses
+GPIO24/25 for SWD, `/dev/i2c-8` at `0x62` for Controller commands, and the `muxd`
+sockets in `/run/fmheadend`. It needs the Raspberry Pi OpenOCD package, an
+ARM-capable GDB for live diagnostics, and the bench Python requirements. Keep
+`fmheadendd` inactive and leave the PCM sockets free. The RF sequence requires
+the operator's RF measurement setup to be connected before running it.
+
+```sh
+python3 tools/rp2354_factory.py --mode flash --firmware build/factory/fmheadend_rp2354_tx8.bin
+python3 tools/rp2354_factory.py --mode flash+test --firmware build/factory/fmheadend_rp2354_tx8.bin --transport i2c --tx-num 8
+python3 tools/rp2354_factory.py --mode test --transport i2c --tx-num 8
+```
+
+Put the Controller in BOOTSEL before either flash mode. Flashing erases the full
+device, verifies the full readback, and requests normal boot. Supply the factory
+binary with its `.bin.json` manifest and the stock `partitions.bin`. The tool
+finds the partition file beside the image or one level above `factory/`.
+
+Both test modes use the same test sequence. The optional `--tx-num` checks the
+expected board population. The tool reads the boot attempts by SWD, performs
+100 CID2 reads per initialized QN, and checks the hidden QN bus error counters.
+It then tests each available transmitter individually at 87.5 MHz and 40.5 dB
+attenuation, sending a 1 kHz PCM tone through `muxd`. It logs status for three
+seconds, then verifies TX OFF and repeats a short ON/OFF cycle before moving to
+the next channel. The operator reads
+the RF instrument. Reports are written to `logs/<run>/report.jsonl`; a failed
+run stops at the first detected fault and exits nonzero. Boot retries and internal
+QN bus errors fail the test even when the final operation succeeds. If a
+transmitter was enabled, the tool attempts to switch it off and verify the OFF
+state before exiting. A previously unconfigured `muxd` is left configured and
+paused so a subsequent run can reuse it.
+
+Test modes require the ELF belonging to the running build. Keep it alongside
+the factory image for `flash+test`; successful flash runs cache a matching ELF.
+For `test` on an existing board, the tool also checks `build*/factory`,
+`build*/ota` and `symbols/<running-build-id>.elf`. The `uart` transport choice
+becomes usable when the binary Controller protocol is available on UART. Until
+then the tool rejects that choice before flashing or testing.
+
 ## 4. I²C firmware updates
 
 Once the board has a valid A/B installation, subsequent updates use **`fmheadend-controller-update`**, installed with the host `fmheadendd` Python package. The updater includes its own image/manifest validation and needs only the matching OTA `.bin` and adjacent `.bin.json`; no firmware source checkout is required. SWD provisioning remains a tool of this Controller repository.

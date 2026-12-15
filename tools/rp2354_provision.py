@@ -33,19 +33,28 @@ def verify_readback(readback, partitions, factory):
 
 class OpenOcd:
     """One hardware connection; Python controls each stage over local Tcl RPC."""
-    def __init__(self, executable, log):
+    def __init__(self, executable, log, *, pi_gpio=False, reset=True):
         self.executable, self.log = executable, log
+        self.pi_gpio, self.reset = pi_gpio, reset
 
     def __enter__(self):
         with socket.socket() as reserve:
             reserve.bind(('127.0.0.1', 0))
             port = reserve.getsockname()[1]
         self.output = self.log.open('w')
+        interface = ['-f', 'interface/cmsis-dap.cfg']
+        scripts = ['-s', str(self.executable.parent / 'scripts')]
+        if self.pi_gpio:
+            interface = ['-f', 'interface/raspberrypi-swd.cfg',
+                         '-c', 'bcm2835gpio peripheral_mem_dev /dev/gpiomem']
+            scripts = []
+        startup = 'adapter speed 1000; init'
+        if self.reset:
+            startup += '; reset init'
         self.process = subprocess.Popen([
-            str(self.executable), '-s', str(self.executable.parent / 'scripts'),
+            str(self.executable), *scripts,
             '-c', f'bindto 127.0.0.1; tcl_port {port}; telnet_port disabled; gdb_port disabled',
-            '-f', 'interface/cmsis-dap.cfg', '-f', 'target/rp2350.cfg',
-            '-c', 'adapter speed 1000; init; reset init'],
+            *interface, '-f', 'target/rp2350.cfg', '-c', startup],
             stdout=self.output, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + 15
@@ -84,6 +93,25 @@ class OpenOcd:
         self.output.close()
 
 
+def program_factory(ocd, partitions_path, factory_path, readback_path, partitions, factory):
+    chip = int(ocd.command('lindex [read_memory 0x40000000 32 1] 0'), 0)
+    if chip & 0x0fffffff != 0x00004927:
+        raise ValueError(f'Unexpected chip ID 0x{chip:08x}; no erase')
+    ocd.command('flash probe 0')
+    bank = ocd.command('array set bank [lindex [flash list] 0]; list $bank(driver) $bank(base) $bank(size)').split()
+    if len(bank) != 3 or bank[0] != 'rp2xxx' or int(bank[1], 0) != 0x10000000 or int(bank[2], 0) != FLASH_SIZE:
+        raise ValueError(f'Unexpected flash geometry {bank}; no erase')
+    print(f'RP2350-family chip 0x{chip:08x}; detected 2 MiB flash (RP2354 board)', flush=True)
+    print('Erasing all 2 MiB, including slot B and journal', flush=True)
+    ocd.command('flash erase_sector 0 0 last')
+    ocd.command(f'flash write_bank 0 {tcl_path(partitions_path)} 0')
+    ocd.command(f'flash write_bank 0 {tcl_path(factory_path)} 0x4000')
+    # Physical uncached alias, independent of the ROM's active-slot mapping.
+    ocd.command(f'dump_image {tcl_path(readback_path)} 0x1c000000 0x200000')
+    verify_readback(readback_path.read_bytes(), partitions, factory)
+    print('Byte-exact full-flash verification passed', flush=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-dir', type=Path, required=True)
@@ -110,22 +138,7 @@ def main(argv=None):
     log = build / 'provision-openocd.log'
     readback_path = build / 'provision-readback.bin'
     with OpenOcd(sdk / 'openocd/0.12.0+dev/openocd.exe', log) as ocd:
-        chip = int(ocd.command('lindex [read_memory 0x40000000 32 1] 0'), 0)
-        if chip & 0x0fffffff != 0x00004927:
-            raise ValueError(f'Unexpected chip ID 0x{chip:08x}; no erase')
-        ocd.command('flash probe 0')
-        bank = ocd.command('array set bank [lindex [flash list] 0]; list $bank(driver) $bank(base) $bank(size)').split()
-        if len(bank) != 3 or bank[0] != 'rp2xxx' or int(bank[1], 0) != 0x10000000 or int(bank[2], 0) != FLASH_SIZE:
-            raise ValueError(f'Unexpected flash geometry {bank}; no erase')
-        print(f'RP2350-family chip 0x{chip:08x}; detected 2 MiB flash (RP2354 board)')
-        print('Erasing ALL 2 MiB, including B and journal')
-        ocd.command('flash erase_sector 0 0 last')
-        ocd.command(f'flash write_bank 0 {tcl_path(partitions_path)} 0')
-        ocd.command(f'flash write_bank 0 {tcl_path(factory_path)} 0x4000')
-        # Physical, uncached alias: independent of any boot-selected A/B ATRANS.
-        ocd.command(f'dump_image {tcl_path(readback_path)} 0x1c000000 0x200000')
-        verify_readback(readback_path.read_bytes(), partitions, factory)
-        print('Byte-exact full-flash verification passed; both images match and all other bytes are erased')
+        program_factory(ocd, partitions_path, factory_path, readback_path, partitions, factory)
         try:
             ocd.command('cold_reset')
         except (OSError, RuntimeError) as exc:
